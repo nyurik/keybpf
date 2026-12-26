@@ -12,32 +12,34 @@ export CARGO_BUILD_WARNINGS := env('CARGO_BUILD_WARNINGS', if ci_mode == '1' {'d
 @_default:
     {{quote(just_executable())}} --list
 
-# Build the command-line tool and the BPF program
-build: build-bpf
-    cargo build --release --locked
-
 # Build the BPF program
 build-bpf:
     mkdir -p {{parent_directory(bpf_obj)}}
     clang {{c_flags}} -target bpf -mcpu=v3 -c bpf/{{bpf_name}}.bpf.c -o {{bpf_obj}}
 
 # Run all checks as expected by CI
-ci-test: test-fmt clippy test test-udev build && assert-git-is-clean
+ci-test: test-fmt clippy test test-udev && assert-git-is-clean
 
 # Run cargo clippy to lint the code
 clippy *args:
     cargo clippy --all-targets {{args}}
 
+# Build and pack the release archive for `target` into target/dist
+dist target=(arch() + '-unknown-linux-musl'): build-bpf
+    rustup target add {{target}}
+    cargo build --release --locked --target {{target}}
+    rm -rf target/dist
+    mkdir -p target/dist/keybpf
+    cp target/{{target}}/release/keybpf {{bpf_obj}} udev/70-keybpf.rules install.sh LICENSE-* target/dist/keybpf/
+    tar -C target/dist -czf target/dist/keybpf-{{target}}.tar.gz keybpf
+
 # Reformat all code
 fmt:
     cargo fmt --all
 
-# Install everything and apply it on every connect. Uses sudo
-install: build
-    sudo install -m 755 target/release/keybpf /usr/local/bin/keybpf
-    sudo install -m 644 udev/70-keybpf.rules /etc/udev/rules.d/70-keybpf.rules
-    sudo udev-hid-bpf install --force {{bpf_obj}}
-    sudo udevadm control --reload
+# Build and install, applying it on every connect. Uses sudo
+install: dist
+    sudo target/dist/keybpf/install.sh
 
 # Try the BPF program without installing it, until the keyboard disconnects. Uses sudo
 load: build-bpf
@@ -60,13 +62,16 @@ test-udev:
 
 # Remove everything added by `install`. Uses sudo
 uninstall:
-    sudo rm -f /usr/local/bin/keybpf /etc/udev/rules.d/70-keybpf.rules
-    sudo rm -f /etc/udev-hid-bpf/{{bpf_name}}.bpf.o /etc/udev/rules.d/99-hid-bpf-{{bpf_name}}.rules
-    sudo udevadm control --reload
+    sudo ./install.sh uninstall
 
 # Unload the BPF program until the next connect. Uses sudo
 unload:
     sudo udev-hid-bpf remove {{hid_device}}
+
+# Make sure the release tag matches the version in Cargo.toml
+[private]
+assert-version tag:
+    [ {{quote(tag)}} = "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')" ]
 
 # Make sure the git repo has no uncommitted changes. Fails if CI envvar is set.
 [private]

@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
 
@@ -11,13 +12,43 @@ permissions:
 
 jobs:
   test:
-    name: Test
-    runs-on: ubuntu-latest
+    name: Test and build ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-latest }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with: { tool: just }
+      - if: github.ref_type == 'tag'
+        run: just assert-version "$GITHUB_REF_NAME"
       - run: just ci-test
+      - run: just dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: keybpf-${{ matrix.arch }}
+          path: target/dist/*.tar.gz
+          if-no-files-found: error
+
+  # Pushing a version tag publishes a GitHub release with the archives built above
+  release:
+    name: Release
+    if: github.ref_type == 'tag'
+    needs: [ test ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes *.tar.gz
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}

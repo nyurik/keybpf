@@ -1,0 +1,2 @@
+# The keyboard forgets the Fn-lock setting when switched off, so apply settings on every connect
+ACTION=="add", SUBSYSTEM=="hidraw", KERNELS=="0005:046D:B359.*", RUN+="/usr/local/bin/keybpf fn-lock-key off", RUN+="/usr/local/bin/keybpf f-row keys"
